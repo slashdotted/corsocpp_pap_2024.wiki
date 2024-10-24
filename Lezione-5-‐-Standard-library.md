@@ -254,3 +254,114 @@ void esempio() noexcept {
 }
 ```
 Visto che dalla funzione **esempio** non possono essere lanciate delle eccezioni, e la funzione stessa non gestisce l'eccezione che viene lanciata, il programma verrà terminato.
+
+### Addendum: ma quanto sono intelligenti i puntatori intelligenti?
+
+In questa sezione aggiuntiva vedremo come in realtà i puntatori intelligenti (*smart pointers*) non sono altro che wrapper costruiti intorno ai puntatori *normali* (*naked*) con una logica abbastanza semplice basata sul pattern *RAII*. 
+
+Consideriamo una possibile implementazione di una classe simile a *unique_ptr*. Visto che non conosciamo ancora i template ci limiteremo a gestire un tipo specifico di puntatore, quello verso un dato di tipo *int*. Chiameremo la nostra classe **MyUniquePtrInt**. I requisiti principali di **MyUniquePtrInt** sono:
+* un'istanza di **MyUniquePtrInt** deve gestire un puntatore a un'allocazione di memoria che viene passato al costruttore;
+* quando viene distrutto, **MyUniquePtrInt** si occupa di deallocare la memoria che gli è stata affidata;
+* non deve essere possibile creare copie di un'istanza di **MyUniquePtrInt**;
+* devo poter dereferenziare **MyUniquePtrInt** per accedere al valore intero;
+* devo poter ottenere il puntatore con un metodo **get**
+
+Vediamo una possibile implementazione:
+
+```cpp
+struct MyUniquePtrInt {
+    MyUniquePtrInt(int *p) : m_p{p} {}
+
+    int& operator*() const
+    {
+        return *m_p;
+    }
+
+    int* get() const
+    {
+        return m_p;
+    }
+
+    ~MyUniquePtrInt()
+    {
+        delete m_p;
+    }
+
+private:
+    MyUniquePtrInt(const MyUniquePtrInt&) {}
+    MyUniquePtrInt& operator=(const MyUniquePtrInt&)
+    {
+        return *this;
+    }
+    int* m_p{nullptr};
+};
+```
+
+Per impedire la copia, visto che non conosciamo ancora *altri modi* per rendere inaccessibili il costruttore di copia e l'operatore di assegnamento di copia ci limitiamo a dichiararli come *private*. La deallocazione automatica avviene tramite il distruttore. 
+Come possiamo vedere il codice è abbastanza semplice ed è appunto basato sul pattern *RAII*.
+
+Per quanto riguarda **shared_ptr** la nostra implementazione si chiamerà **MySharedPtrInt**. Per gestire la possibilità di avere più copie del puntatore *intelligente* dobbiamo mantenere un contatore. Ogni copia che viene fatta di un'istanza di **MySharedPtrInt** incrementa il contatore, mentre ogni copia distrutta decrementa il contatore. Per poter condividere il contatore tra le istanze allochiamo un'intero sullo heap e manteniamo un puntatore a questo intero nella classe. Quando il contatore diventa zero significa che non ci sono più istanze e la memoria allocata può essere liberata.
+
+```cpp
+struct MySharedPtrInt {
+    // il contatore m_counter è condiviso tra le "copie" di questa istanza
+    // di MySharedPtrInt
+    MySharedPtrInt(int *p) : m_p{p}, m_counter{new int{1}} {}
+
+    int& operator*() const
+    {
+        return *m_p;
+    }
+
+    int* get() const
+    {
+        return m_p;
+    }
+
+    ~MySharedPtrInt()
+    {
+        --(*m_counter); // decremento il contatore condiviso
+        if (*m_counter == 0) { // se non ci sono più copie posso deallocare
+            delete m_counter;
+            delete m_p;
+        }
+    }
+
+    // Ogni copia condivide il puntatore all'allocazione che deve gestire
+    // e il puntatore al contatore del numero di copie
+    MySharedPtrInt(const MySharedPtrInt& o) : m_p{o.m_p}, m_counter{o.m_counter}
+    {
+        ++(*m_counter); // Tengo conto della copia appena creata
+    }
+
+    MySharedPtrInt& operator=(const MySharedPtrInt& o)
+    {
+        // Caso speciale: se stiamo gestendo la stessa allocazione allora
+        // ignoriamo la copia
+        if (m_counter == o.m_counter) {
+            return *this;
+        }
+
+        // Prima gestisco l'allocazione corrente, che perde un riferimento
+        --(*m_counter); // decremento il contatore condiviso
+        if (*m_counter == 0) { // se non ci sono più copie posso deallocare
+            delete m_counter;
+            delete m_p;
+        }
+
+        // Poi riassegno i puntatori
+        m_counter = o.m_counter;
+        m_p = o.m_p;
+
+        // Infine tengo conto della copia appena creata
+        ++(*m_counter);
+        return *this;
+    }
+
+private:
+    int* m_p{nullptr};
+    int* m_counter;
+};
+```
+
+A parte le difficoltà legate alla gestione del contatore (che viene allocato dalla prima istanza e viene liberato, insieme alla memoria del puntatore gestito, quando diventa zero) è importante notare come viene gestita l'operazione di assegnamento di copia. 
